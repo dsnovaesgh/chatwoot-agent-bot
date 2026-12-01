@@ -15,6 +15,9 @@ x-chatwoot: &chatwoot
     POSTGRES_DATABASE: chatwoot
     REDIS_URL: redis://redis:6379
     ENABLE_ACCOUNT_SIGNUP: "false"
+    # Test only: the bot runs on the CI host, a private address. Chatwoot's SSRF guard blocks
+    # private networks by default and must stay that way in production.
+    SAFE_FETCH_ALLOW_PRIVATE_NETWORK: "true"
   extra_hosts:
     - "host.docker.internal:host-gateway"
   volumes:

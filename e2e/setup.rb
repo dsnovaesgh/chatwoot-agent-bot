@@ -23,6 +23,7 @@ puts JSON.generate(
   account_id: account.id,
   inbox_identifier: channel.identifier,
   bot_token: bot.access_token.token,
+  bot_secret: bot.secret,
   user_token: user.access_token.token,
   team_id: team.id
 )
