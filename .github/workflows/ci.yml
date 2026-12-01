@@ -1,0 +1,59 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: pytest -q
+
+  e2e-real-chatwoot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - name: Start Chatwoot v4.16.2 (postgres, redis, rails, sidekiq)
+        working-directory: e2e
+        run: |
+          docker compose up -d postgres redis
+          sleep 5
+          docker compose run --rm rails bundle exec rails db:chatwoot_prepare
+          docker compose up -d rails sidekiq
+          for i in $(seq 1 90); do curl -sf http://localhost:3000/api > /dev/null && break; sleep 2; done
+          curl -s http://localhost:3000/api
+      - name: Create account, inbox, team, labels, agent bot
+        working-directory: e2e
+        run: |
+          docker compose exec -T -e BOT_URL=http://host.docker.internal:8000/chatwoot/webhook rails \
+            bundle exec rails runner /e2e/setup.rb | tail -1 > setup.json
+          python -c "import json; d=json.load(open('setup.json')); print({k: v for k, v in d.items() if 'token' not in k})"
+      - name: Start the bot (keyword brain, no LLM in CI)
+        run: |
+          export CHATWOOT_URL=http://localhost:3000
+          export CHATWOOT_ACCOUNT_ID=$(python -c "import json; print(json.load(open('e2e/setup.json'))['account_id'])")
+          export CHATWOOT_BOT_TOKEN=$(python -c "import json; print(json.load(open('e2e/setup.json'))['bot_token'])")
+          export CHATWOOT_API_TOKEN=$(python -c "import json; print(json.load(open('e2e/setup.json'))['user_token'])")
+          export CHATWOOT_HANDOFF_TEAM_ID=$(python -c "import json; print(json.load(open('e2e/setup.json'))['team_id'])")
+          export CW_BRAIN=regex CW_DEBOUNCE_SECONDS=2
+          nohup uvicorn --factory cwbot.app:create_app --host 0.0.0.0 --port 8000 > bot.log 2>&1 &
+          for i in $(seq 1 20); do curl -sf http://localhost:8000/health && break; sleep 1; done
+      - name: Patients talk to the clinic
+        run: python e2e/run_e2e.py e2e/setup.json
+      - name: Logs on failure
+        if: failure()
+        run: |
+          tail -80 bot.log
+          cd e2e && docker compose logs --tail=80 sidekiq rails
